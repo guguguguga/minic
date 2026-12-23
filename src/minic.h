@@ -133,7 +133,8 @@ enum {
     /* <gint.h> */
     NAT_GETKEY, NAT_KEYPOLL, NAT_DCLEAR, NAT_DPIXEL, NAT_DLINE, NAT_DRECT,
     NAT_DTEXT, NAT_DUPDATE, NAT_RGB, NAT_SLEEP_MS,
-    NAT_KEYDOWN, NAT_KEYPRESSED, NAT_KEYRELEASED, NAT_CLEAREVENTS, NAT_COUNT
+    NAT_KEYDOWN, NAT_KEYPRESSED, NAT_KEYRELEASED, NAT_CLEAREVENTS,
+    NAT_GETYEAR, NAT_GETMONTH, NAT_GETDAY, NAT_GETHOUR, NAT_GETMINUTE, NAT_GETSECOND, NAT_GETWEEKDAY, NAT_GETDATETIME, NAT_TIME, NAT_MILLIS, NAT_CLOCK, NAT_COUNT
 };
 
 /* ---- Opcodes --------------------------------------------------------- */
@@ -239,6 +240,8 @@ typedef struct {
     void (*rect)(int x1, int y1, int x2, int y2, int color, void *ctx);
     void (*text)(int x, int y, int color, const char *str, void *ctx);
     void (*update)(void *ctx);
+    uint32_t (*elapsed_ms)(int exclude_pause, void *ctx);
+    int (*read_rtc)(int32_t fields[8], void *ctx);
     void (*delay_ms)(int ms, void *ctx);
     int (*key_state)(int key, int mode, void *ctx); /* 0 held, 1 press, 2 release */
     void (*clear_keys)(void *ctx);

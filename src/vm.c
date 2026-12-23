@@ -1534,6 +1534,23 @@ static int forwarded_native(int id)
     }
 }
 
+/* Days relative to 1970-01-01, using the local Gregorian calendar. */
+static int rtc_snapshot(McResult *r, int32_t v[8], int *days)
+{
+    static const int start[]={0,31,59,90,120,151,181,212,243,273,304,334,365};
+    if (!r->plat.read_rtc || r->plat.read_rtc(v,r->plat_ctx)!=0) return 0;
+    int y=v[0], m=v[1];
+    if (y<1 || y>9999 || m<1 || m>12 || v[2]<1 ||
+        (unsigned)v[3]>=24 || (unsigned)v[4]>=60 || (unsigned)v[5]>=60 ||
+        (unsigned)v[7]>=1000) return 0;
+    int leap=y%4==0 && (y%100!=0 || y%400==0);
+    if (v[2]>start[m]-start[m-1]+(m==2 && leap)) return 0;
+    y--;
+    *days=365*y+y/4-y/100+y/400-719162+start[m-1]+(m>2 && leap)+v[2]-1;
+    v[6]=((*days+4)%7+7)%7;
+    return 1;
+}
+
 static void do_native(McResult *r, int id, McValue *args, int argc, int line)
 {
     McValue res = mk_int(0);
@@ -1971,6 +1988,32 @@ static void do_native(McResult *r, int id, McValue *args, int argc, int line)
     case NAT_FMOD:  res = mk_f64(fmod(argd(r, args, argc, 0, line), argd(r, args, argc, 1, line))); break;
 
     /* <gint.h>: keys and drawing are forwarded to the host. */
+    case NAT_MILLIS:
+        if (!r->plat.elapsed_ms) {
+            res=mk_uint(0);
+            vmerr(r,line,"millis: timer unavailable");
+        } else res=mk_uint(r->plat.elapsed_ms(0,r->plat_ctx));
+        break;
+    case NAT_CLOCK:
+        res=wide(VK_I64,r->plat.elapsed_ms ?
+            (uint64_t)r->plat.elapsed_ms(1,r->plat_ctx) : (uint64_t)-1);
+        break;
+    case NAT_GETYEAR: case NAT_GETMONTH: case NAT_GETDAY:
+    case NAT_GETHOUR: case NAT_GETMINUTE: case NAT_GETSECOND:
+    case NAT_GETWEEKDAY: case NAT_GETDATETIME: case NAT_TIME: {
+        int32_t v[8]={0};
+        int days;
+        int ok=rtc_snapshot(r,v,&days);
+        if (id==NAT_TIME) {
+            int64_t t=ok ? (int64_t)days*86400+v[3]*3600+v[4]*60+v[5] : -1;
+            res=wide(VK_I64,(uint64_t)t);
+            if (x) mem_store(r,x,LK_I64,res,line);
+        } else if (id==NAT_GETDATETIME) {
+            if (ok && x && vm_span(r,x,sizeof v,line)) memcpy(r->pool+x,v,sizeof v);
+            else res=mk_int(-1);
+        } else res=mk_int(ok ? v[id-NAT_GETYEAR] : -1);
+        break;
+    }
     case NAT_GETKEY:
         res = mk_int(r->plat.getkey ? r->plat.getkey(r->plat_ctx) : 0);
         break;

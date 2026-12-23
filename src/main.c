@@ -28,7 +28,6 @@
 #include "minic.h"
 
 #define EDIT_MAX       16384
-#define DEFAULT_FILE   "MCEDIT.C"
 #define MC_PATH_CAP    256
 #define FILE_NAME_MAX  64      /* long names from a PC are accepted */
 #define NEW_NAME_MAX   12      /* 8.3 names created on the calculator */
@@ -109,7 +108,7 @@ static color_t editor_line(void) { return black_bg ? 0x21ee : COL_EDIT_LINE; }
 static int   view = VIEW_EDIT;
 static char  msg[48];
 
-static char  cur_name[FILE_NAME_MAX] = DEFAULT_FILE;
+static char  cur_name[FILE_NAME_MAX];
 /* Empty prefix denotes the storage root. Browsing never changes the save target. */
 static char current_dir[MC_PATH_CAP], browse_dir[MC_PATH_CAP];
 static unsigned char is_folder[MAX_FILES];
@@ -134,6 +133,13 @@ static int   result_scroll, show_stats;
 static volatile uint32_t stats_ticks;
 static uint32_t compile_ms, run_ms, pause_ms;
 static int timed;
+static uint32_t run_start;
+
+static uint32_t elapsed_ms(int exclude_pause, void *ctx)
+{
+    (void)ctx;
+    return stats_ticks-run_start-(exclude_pause ? pause_ms : 0);
+}
 
 #ifdef MC_HAS_TIMER
 static int stats_tick(void)
@@ -464,14 +470,14 @@ static int scan_piece(int *pos, int end, int *state, int colorize)
             static const char *const words[] = {
                 "void","int","unsigned","signed","char","short","long","float",
                 "double","struct","static","const","typedef","enum","union","_Bool","bool","true","false","extern","volatile","register",
-                "va_list","FILE","size_t","int8_t","uint8_t","int16_t","uint16_t","int32_t","uint32_t","int64_t","uint64_t",
+                "va_list","FILE","size_t","int8_t","uint8_t","int16_t","uint16_t","int32_t","uint32_t","int64_t","uint64_t","time_t","datetime_t","clock_t",
                 "if","else","do","while","for","break","continue","return",
                 "switch","case","default","goto","sizeof","NULL","EOF","SEEK_SET","SEEK_CUR","SEEK_END"
             };
             for (unsigned n = 0; n < sizeof words / sizeof *words; n++)
                 if (strlen(words[n]) == (size_t)(i-a) &&
                     !memcmp(buf+a, words[n], i-a)) {
-                    kind = n < 33 ? WORD : FLOW;
+                    kind = n < 36 ? WORD : FLOW;
                     break;
                 }
             int j = i;
@@ -789,6 +795,21 @@ static void scan_files(void)
 
 /* Only replace a file after a successful load or creation. */
 static int current_exists;
+
+enum { CFG_PATH_CAP=128 };
+static char last_path[CFG_PATH_CAP];
+static int save_settings(void);
+
+static void remember_current(void)
+{
+    if (!current_exists) last_path[0]=0;
+    else {
+        int n=snprintf(last_path,sizeof last_path,"%s/%s",current_dir,cur_name);
+        if (n<0 || n>=CFG_PATH_CAP) last_path[0]=0;
+    }
+    if (!save_settings()) set_msg("Cannot save configuration");
+}
+
 #define SAVE_TEMP "MCEDIT.TMP"
 #define SAVE_BACKUP "MCEDIT.BAK"
 
@@ -850,7 +871,9 @@ static int save_file(void)
     dirty = 0;
     hist_saved=hist_pos;
     int backup_left = current_exists && unlink(backup) != 0;
+    int recreated=!current_exists;
     current_exists = 1;
+    if (recreated) remember_current();
     set_msg(backup_left ? "Saved; check MCEDIT.BAK" : "Saved");
     return 1;
 }
@@ -1061,6 +1084,28 @@ static void gint_update(void *ctx)
     dupdate();
 }
 
+#if defined(__sh__) || defined(MC_TEST_RTC)
+#include <gint/rtc.h>
+#ifndef MC_RTC_MONTH_BASE
+/* gint decodes RMONCNT directly (01..12). */
+#define MC_RTC_MONTH_BASE 1
+#endif
+static int gint_read_rtc(int32_t v[8], void *ctx)
+{
+    (void)ctx;
+    rtc_time_t t={0};
+    rtc_get_time(&t);
+    v[0]=t.year;
+    v[1]=t.month+1-MC_RTC_MONTH_BASE;
+    v[2]=t.month_day;
+    v[3]=t.hours;
+    v[4]=t.minutes;
+    v[5]=t.seconds;
+    v[7]=t.ticks*1000/128;
+    return 0;
+}
+#endif
+
 static void gint_delay_ms(int ms, void *ctx)
 {
     while (ms > 0 && !pump_keys(ctx)) {
@@ -1129,6 +1174,9 @@ static void run_program(void)
     result.plat.text = gint_text;
     result.plat.update = gint_update;
     result.plat.delay_ms = gint_delay_ms;
+#if defined(__sh__) || defined(MC_TEST_RTC)
+    result.plat.read_rtc = gint_read_rtc;
+#endif
     header_bytes = 0;
     int timer_id=start_stats_clock();
     timed=timer_id>=0;
@@ -1142,9 +1190,10 @@ static void run_program(void)
     stop_requested = pending_count = 0;
     memset(edges, 0, sizeof edges);
     if (compile_ok) {
-        start=stats_ticks;
+        run_start=stats_ticks;
+        result.plat.elapsed_ms=timed ? elapsed_ms : NULL;
         run_ok = (mc_run(&program, &result, pool_limits[pool_choice]) == 0);
-        run_ms=stats_ticks-start-pause_ms;
+        run_ms=elapsed_ms(1,NULL);
     }
 #ifdef MC_HAS_TIMER
     if (timed) timer_stop(timer_id);
@@ -1449,6 +1498,7 @@ static const InsertItem include_items[] = {
     {"<float.h>", "#include <float.h>\n|"},
     {"<stdarg.h>", "#include <stdarg.h>\n|"},
     {"<assert.h>", "#include <assert.h>\n|"},
+    {"<time.h>", "#include <time.h>\n|"},
     {"<...>", "#include <|>\n"},
     {"local .h", "#include \"|.h\"\n"}
 };
@@ -1568,6 +1618,16 @@ static const InsertItem templates[] = {
     {"rgb", "rgb(|,,);"},
     {"delay_ms", "delay_ms(|);"},
     {"sleep_ms", "sleep_ms(|);"},
+    {"getyear", "getyear();|"},
+    {"getmonth", "getmonth();|"},
+    {"getday", "getday();|"},
+    {"gethour", "gethour();|"},
+    {"getminute", "getminute();|"},
+    {"getsecond", "getsecond();|"},
+    {"getweekday", "getweekday();|"},
+    {"getdatetime", "getdatetime(|);"},
+    {"millis", "millis();|"},
+    {"datetime_t", "datetime_t |"},
     {"isalnum", "isalnum(|);"},
     {"isalpha", "isalpha(|);"},
     {"isblank", "isblank(|);"},
@@ -1651,6 +1711,11 @@ static const InsertItem templates[] = {
     {"DBL_MAX", "DBL_MAX|"},
     {"FLT_EPSILON", "FLT_EPSILON|"},
     {"DBL_EPSILON", "DBL_EPSILON|"},
+    {"time", "time(NULL);|"},
+    {"time_t", "time_t |"},
+    {"clock", "clock();|"},
+    {"clock_t", "clock_t |"},
+    {"CLOCKS_PER_SEC", "CLOCKS_PER_SEC|"},
 };
 enum { CODE_TEMPLATES = 10 };
 #define TEMPLATE_COUNT ((int)(sizeof templates / sizeof templates[0]))
@@ -1690,8 +1755,8 @@ static void insert_template(const char *text)
 /* Each group covers consecutive entries in templates[]. */
 static const struct { const char *label; int count; } insert_groups[] = {
     {"Common", CODE_TEMPLATES}, {"stdio.h", 32}, {"stdlib.h", 13},
-    {"string.h", 16}, {"math.h", 29}, {"gint.h", 15}, {"ctype.h", 14}, {"assert.h", 1}, {"stdarg.h", 5},
-    {"stdbool.h", 4}, {"stdint.h", 23}, {"stddef.h", 4}, {"limits.h", 18}, {"float.h", 9}
+    {"string.h", 16}, {"math.h", 29}, {"gint.h", 25}, {"ctype.h", 14}, {"assert.h", 1}, {"stdarg.h", 5},
+    {"stdbool.h", 4}, {"stdint.h", 23}, {"stddef.h", 4}, {"limits.h", 18}, {"float.h", 9}, {"time.h", 5}
 };
 #define GROUP_COUNT ((int)(sizeof insert_groups / sizeof *insert_groups))
 
@@ -1910,68 +1975,87 @@ static void draw_source(int start, int end, int y, int current, int *state, int 
     if (*state != BLOCK) *state = CODE;
 }
 
-/* Two independent slots keep the last good settings across a short write. */
-static int settings_slot = -1;
-static unsigned char settings_seq;
-static const char *const settings_paths[] = {"/MCSET0.CFG", "/MCSET1.CFG"};
+#ifndef CONFIG_PATH
+#define CONFIG_PATH "/MINIC.CFG"
+#endif
 
-/* MC1/MC2 retain automatic spaces. MC3/MC4 disable them. */
-static unsigned char settings_check(const unsigned char *b)
+/* MCF2 | packed settings | indent/spacing | path | CRC16 */
+enum { CFG_SIZE=6+CFG_PATH_CAP+2 };
+
+static int valid_last_path(const char *path)
 {
-    static const unsigned char masks[]={0xa5,0x5a,0x3c,0xc3};
-    return b[3]^b[4]^masks[b[2]-'1'];
+    if (!*path) return 1;
+    if (*path!='/' || strchr(path,92) || strstr(path,"//") ||
+        strstr(path,"/../") || strstr(path,"/./")) return 0;
+    const char *name=strrchr(path,'/')+1;
+    return strlen(name)<FILE_NAME_MAX && (has_c_ext(name) || has_h_ext(name));
 }
 
-static void load_settings(void)
+static unsigned cfg_crc(const unsigned char *b)
 {
-    settings_slot = -1;
-    highlight = 1;
-    black_bg = pool_choice = line_gap = 0;
-    indent_choice=format_spaces=1;
-    for (int i=0; i<2; i++) {
-        unsigned char b[7];
-        int fd=open(settings_paths[i],O_RDONLY);
-        if (fd<0) continue;
-        int n=read(fd,b,sizeof b);
-        close(fd);
-        if (n!=6 || memcmp(b,"MC",2) || b[2]<'1' || b[2]>'4' || b[4]>=GAP_OPTIONS*SETTINGS_PER_GAP ||
-            b[5]!=settings_check(b)) continue;
-        if (settings_slot>=0 && (unsigned char)(b[3]-settings_seq)>=128) continue;
-        settings_slot=i;
-        settings_seq=b[3];
-        /* Legacy MC1 uses four spaces. MC2 selects two. */
-        indent_choice=b[2]=='1' || b[2]=='3';
-        format_spaces=b[2]<='2';
-        highlight=b[4]%3;
-        black_bg=b[4]/3%2;
-        pool_choice=b[4]/6%POOL_OPTIONS;
-        line_gap=b[4]/SETTINGS_PER_GAP;
+    uint16_t crc=0xffff;
+    for (int i=0;i<CFG_SIZE-2;i++) {
+        crc^=(uint16_t)b[i]<<8;
+        for (int j=0;j<8;j++) crc=(crc<<1)^((crc&0x8000)?0x1021:0);
     }
+    return crc;
+}
+
+static int read_config(unsigned char *b)
+{
+    int fd=open(CONFIG_PATH,O_RDONLY);
+    if (fd<0) return -1;
+    int n=read(fd,b,CFG_SIZE+1);
+    close(fd);
+    return n;
 }
 
 static int save_settings(void)
 {
-    int i=settings_slot==0 ? 1 : 0;
-    unsigned char b[]={'M','C','1'+2*!format_spaces+!indent_choice,settings_seq+1,settings_code(),0};
-    b[5]=settings_check(b);
-    /* Never truncate an unrelated file that happens to use this name. */
+    unsigned char b[CFG_SIZE]="MCF2", check[CFG_SIZE+1];
+    b[4]=settings_code();
+    b[5]=indent_choice+2*format_spaces;
+    strcpy((char *)b+6,last_path);
+    unsigned crc=cfg_crc(b);
+    b[CFG_SIZE-2]=crc>>8;
+    b[CFG_SIZE-1]=crc&255;
+
+    int n=read_config(check);
     int flags=O_WRONLY|O_CREAT|O_EXCL;
-    int old=open(settings_paths[i],O_RDONLY);
-    if (old>=0) {
-        unsigned char header[7];
-        int n=read(old,header,sizeof header);
-        close(old);
-        if (n<0 || n>6 || memcmp(header,"MC",n<2?n:2) ||
-            (n>=3 && (header[2]<'1' || header[2]>'4'))) return 0;
+    if (n>=0) {
+        if (n==CFG_SIZE && !memcmp(b,check,CFG_SIZE)) return 1;
+        /* Replace known MiniC formats only. No legacy settings import. */
+        if (n<4 || (memcmp(check,"MCF2",4) && memcmp(check,"MCF1",4))) return 0;
         flags=O_WRONLY|O_TRUNC;
     }
-    int fd=open(settings_paths[i],flags,0666);
+    int fd=open(CONFIG_PATH,flags,0666);
     if (fd<0) return 0;
-    int n=write(fd,b,sizeof b);
-    if (close(fd)!=0 || n!=sizeof b) return 0;
-    settings_slot=i;
-    settings_seq=b[3];
-    return 1;
+    int ok=write(fd,b,CFG_SIZE)==CFG_SIZE;
+    if (close(fd)!=0 || !ok) return 0;
+    return read_config(check)==CFG_SIZE && !memcmp(check,b,CFG_SIZE);
+}
+
+static void apply_settings(int code,int flags)
+{
+    indent_choice=flags&1;
+    format_spaces=flags>>1;
+    highlight=code%3;
+    black_bg=code/3%2;
+    pool_choice=code/6%POOL_OPTIONS;
+    line_gap=code/SETTINGS_PER_GAP;
+}
+
+static void load_settings(void)
+{
+    unsigned char b[CFG_SIZE+1];
+    last_path[0]=0;
+    apply_settings(1,3);
+    if (read_config(b)!=CFG_SIZE || memcmp(b,"MCF2",4) ||
+        b[4]>=GAP_OPTIONS*SETTINGS_PER_GAP || b[5]>=4 ||
+        cfg_crc(b)!=(unsigned)(b[CFG_SIZE-2]*256+b[CFG_SIZE-1]) ||
+        !memchr(b+6,0,CFG_PATH_CAP) || !valid_last_path((char *)b+6)) return;
+    apply_settings(b[4],b[5]);
+    strcpy(last_path,(char *)b+6);
 }
 
 static void setup_editor(void)
@@ -2384,17 +2468,16 @@ static const char SYM_CHARS[] = {
 #define SYM_COUNT ((int)sizeof SYM_CHARS)
 #define SYM_ROWS ((SYM_COUNT + SYM_COLS - 1) / SYM_COLS)
 
-static void render_sym(void)
+static void draw_sym_grid(int left, int top)
 {
     enum { CELL_W = 26, CELL_H = 20, GAP = 1, PAD = 3 };
     const int width = SYM_COLS * (CELL_W + GAP) - GAP + 2 * PAD;
     const int height = SYM_ROWS * (CELL_H + GAP) - GAP + 2 * PAD;
-    render_editor();
-    drect(EDIT_X, code_top(), EDIT_X+width-1, code_top()+height-1, COL_BORDER);
+    drect(left, top, left+width-1, top+height-1, COL_BORDER);
     for (int i = 0; i < SYM_COUNT; i++) {
         if (!SYM_CHARS[i]) continue;
-        int x = EDIT_X + PAD + i % SYM_COLS * (CELL_W + GAP);
-        int y = code_top() + PAD + i / SYM_COLS * (CELL_H + GAP);
+        int x = left + PAD + i % SYM_COLS * (CELL_W + GAP);
+        int y = top + PAD + i / SYM_COLS * (CELL_H + GAP);
         int active = i == sym_sel;
         char label[2] = {SYM_CHARS[i], 0};
         int w = 0, h = 0;
@@ -2402,6 +2485,12 @@ static void render_sym(void)
         drect(x, y, x+CELL_W-1, y+CELL_H-1, active ? COL_KEY_FN : COL_PANEL);
         dtext(x+(CELL_W-w)/2, y+(CELL_H-h)/2, active ? C_BLACK : C_WHITE, label);
     }
+}
+
+static void render_sym(void)
+{
+    render_editor();
+    draw_sym_grid(EDIT_X, code_top());
 }
 
 /* ---- File manager view ------------------------------------------------ */
@@ -2461,7 +2550,8 @@ static void render_files(void)
 
     draw_scrollbar(FILE_Y, FILE_VISIBLE_LINES * FILE_ROW_H - 4,
                    file_top, FILE_VISIBLE_LINES, file_count);
-    draw_footer(FILE_KEYS);
+    static const char *const initial_keys[6]={"OPEN","NEW","RENAME","DELETE","UP","MENU"};
+    draw_footer(*cur_name ? FILE_KEYS : initial_keys);
 
     if (prompt == PROMPT_NEW || prompt == PROMPT_RENAME) {
         int renaming = (prompt == PROMPT_RENAME);
@@ -2674,6 +2764,7 @@ static void open_selected_file(void)
         if (!msg[0]) set_msg("Open failed");
         return;
     }
+    remember_current();
     view = VIEW_EDIT;
 }
 
@@ -2755,6 +2846,7 @@ static void confirm_new_file(void)
     prompt = PROMPT_NONE;
     view = VIEW_EDIT;
     set_msg("New file");
+    remember_current();
 }
 
 static void confirm_rename(void)
@@ -2793,6 +2885,7 @@ static void confirm_rename(void)
     if (is_current(prompt_from)) {
         strncpy(cur_name, name, FILE_NAME_MAX - 1);
         cur_name[FILE_NAME_MAX - 1] = 0;
+        remember_current();
     }
     prompt = PROMPT_NONE;
     scan_files();
@@ -2817,7 +2910,7 @@ static void confirm_delete(void)
     }
 
     int was_current = is_current(prompt_from);
-    if (was_current) current_exists = 0;
+    if (was_current) { current_exists = 0; remember_current(); }
     prompt = PROMPT_NONE;
     scan_files();
     if (file_sel >= file_count)
@@ -2925,6 +3018,8 @@ static void prompt_key(key_event_t e)
     }
 }
 
+static void return_to_menu(void);
+
 static void files_key(key_event_t e)
 {
     if (prompt) {
@@ -2972,7 +3067,8 @@ static void files_key(key_event_t e)
     }
     if (k == KEY_F6 || k == KEY_EXIT) {
         prompt = PROMPT_NONE;
-        view = VIEW_EDIT;
+        if (*cur_name) view = VIEW_EDIT;
+        else return_to_menu();
     }
 }
 
@@ -3387,11 +3483,34 @@ static int replace_matches(int hit,int all)
     return count;
 }
 
-static char search_symbol(void)
+static void draw_search_fields(int active, const int at[2])
 {
+    dclear(C_WHITE);
+    drect(0,0,DWIDTH-1,HEADER_H-1,COL_HDR_EDIT);
+    dtext(8,4,C_WHITE,"FIND / REPLACE");
+    draw_input_state(DWIDTH-42,4);
+    for (int i=0;i<2;i++) {
+        int y=30+i*36,w=0;
+        dtext(8,y+5,COL_TEXT,i?"Replace":"Find");
+        drect(87,y,DWIDTH-9,y+22,i==active?COL_SEL_BG:0xef7e);
+        dnsize(fields[i],at[i],NULL,&w,NULL);
+        int x=94-(w>DWIDTH-116?w-DWIDTH+116:0);
+        struct dwindow old=dwindow_set((struct dwindow){90,y,DWIDTH-11,y+23});
+        dtext(x,y+5,i==active?C_WHITE:COL_TEXT,fields[i]);
+        if (i==active) drect(x+w,y+3,x+w+1,y+19,COL_KEY_FN);
+        dwindow_set(old);
+    }
+}
+
+static char search_symbol(int active, const int at[2])
+{
+    static const char *const actions[]={"OK",NULL,NULL,NULL,NULL,"CANCEL"};
     sym_sel=0;
     for (;;) {
-        render_sym(); dupdate();
+        draw_search_fields(active,at);
+        draw_sym_grid(87,98);
+        draw_footer(actions);
+        dupdate();
         key_event_t e=getkey_opt(GETKEY_REP_ARROWS,NULL);
         if (e.type==KEYEV_DOWN) {
             if (e.key==KEY_EXE || e.key==KEY_F1) return SYM_CHARS[sym_sel];
@@ -3410,21 +3529,7 @@ static void search_menu(void)
     char status[48]="Up/Down: field    EXIT: editor";
     alpha_pending=0;
     for (;;) {
-        dclear(C_WHITE);
-        drect(0,0,DWIDTH-1,HEADER_H-1,COL_HDR_EDIT);
-        dtext(8,4,C_WHITE,"FIND / REPLACE");
-        draw_input_state(DWIDTH-42,4);
-        for (int i=0;i<2;i++) {
-            int y=30+i*36,w=0;
-            dtext(8,y+5,COL_TEXT,i?"Replace":"Find");
-            drect(87,y,DWIDTH-9,y+22,i==active?COL_SEL_BG:0xef7e);
-            dnsize(fields[i],at[i],NULL,&w,NULL);
-            int x=94-(w>DWIDTH-116?w-DWIDTH+116:0);
-            struct dwindow old=dwindow_set((struct dwindow){90,y,DWIDTH-11,y+23});
-            dtext(x,y+5,i==active?C_WHITE:COL_TEXT,fields[i]);
-            if (i==active) drect(x+w,y+3,x+w+1,y+19,COL_KEY_FN);
-            dwindow_set(old);
-        }
+        draw_search_fields(active,at);
         dtext(8,101,COL_HDR_HELP,status);
         if (hit>=0) {
             int start=line_start_of(hit), end=line_end_of(hit), w=0, span=0;
@@ -3476,7 +3581,7 @@ static void search_menu(void)
             memmove(s+*p-1,s+*p,len-*p+1); (*p)--;
         } else {
             char ch=0;
-            if (k==KEY_F6) ch=search_symbol();
+            if (k==KEY_F6) ch=search_symbol(active,at);
             else if (shift) ch=shift_symbol(k);
             else if (alpha) ch=input_letter(k);
             else {
@@ -3683,13 +3788,30 @@ static int ui_read_line(char *buf, int size, void *ctx)
 
 /* ---- Entry point ------------------------------------------------------ */
 
+static int restore_last_file(void)
+{
+    if (!*last_path || !valid_last_path(last_path)) return 0;
+    char path[MC_PATH_CAP];
+    strcpy(path,last_path);
+    char *slash=strrchr(path,'/'), *name=slash+1;
+    *slash=0;
+    strcpy(browse_dir,path);
+    return open_file_by_name(name);
+}
+
+static void startup_view(void)
+{
+    if (restore_last_file()) { view=VIEW_EDIT; return; }
+    current_exists=0;
+    cur_name[0]=current_dir[0]=browse_dir[0]=0;
+    view=VIEW_FILES;
+    enter_files_view();
+}
+
 int main(void)
 {
-    /* Without MCEDIT.C the editor simply starts empty. */
     load_settings();
-    open_file_by_name(DEFAULT_FILE);
-
-    view = VIEW_EDIT;
+    startup_view();
     for (;;) {
         if (view == VIEW_EDIT) {
             ensure_visible();

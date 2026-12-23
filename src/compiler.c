@@ -140,7 +140,7 @@ typedef struct {
     int frame_off;
 } ScopeMark;
 
-enum { HDR_STDIO = 0, HDR_STDLIB, HDR_STRING, HDR_MATH, HDR_GINT, HDR_CTYPE, HDR_BOOL, HDR_INT, HDR_DEF, HDR_LIMITS, HDR_FLOAT, HDR_ASSERT, HDR_VA, HDR_COUNT };
+enum { HDR_STDIO = 0, HDR_STDLIB, HDR_STRING, HDR_MATH, HDR_GINT, HDR_CTYPE, HDR_BOOL, HDR_INT, HDR_DEF, HDR_LIMITS, HDR_FLOAT, HDR_ASSERT, HDR_VA, HDR_TIME, HDR_COUNT };
 
 typedef struct {
     McProgram *p;
@@ -4684,9 +4684,10 @@ static int parse_function_body(Compiler *c, int fi, Decl *d)
 
 enum {
     PT_VOID = 0, PT_CHAR, PT_INT, PT_UINT, PT_FLOAT, PT_DOUBLE,
-    PT_CHARP, PT_CONSTCHARP, PT_VOIDP, PT_INTP, PT_CONSTVOIDP, PT_CHARPP, PT_BOOL, PT_LIST
+    PT_CHARP, PT_CONSTCHARP, PT_VOIDP, PT_INTP, PT_CONSTVOIDP, PT_CHARPP, PT_BOOL, PT_LIST, PT_TIME, PT_TIMEP, PT_DATETIMEP
 };
 
+static int datetime_type;
 static int nat_type(Compiler *c, int code)
 {
     switch (code) {
@@ -4703,6 +4704,9 @@ static int nat_type(Compiler *c, int code)
     case PT_INTP: return type_ptr(c, TY_INT);
     case PT_CHARPP: return type_ptr(c,type_ptr(c,TY_CHAR));
     case PT_LIST: return TY_VA;
+    case PT_TIME: return TY_I64;
+    case PT_TIMEP: return type_ptr(c,TY_I64);
+    case PT_DATETIMEP: return type_ptr(c,datetime_type);
     case PT_BOOL: return TY_BOOL;
     default: return TY_INT;
     }
@@ -4733,6 +4737,7 @@ static const NativeDef native_table[] = {
     { "ceil",  HDR_MATH, NAT_CEIL,  PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
     { "clearerr", HDR_STDIO, NAT_CLEARERR, PT_VOID, 1, { PT_VOIDP }, 0 },
     { "clearevents", HDR_GINT, NAT_CLEAREVENTS, PT_VOID, 0, { PT_VOID }, 0 },
+    { "clock", HDR_TIME, NAT_CLOCK, PT_TIME, 0, { 0 }, 0 },
     { "cos",   HDR_MATH, NAT_COS,   PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
     { "cosh", HDR_MATH, NAT_COSH, PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
     { "dclear",  HDR_GINT, NAT_DCLEAR,  PT_VOID, 1, { PT_INT }, 0 },
@@ -4770,7 +4775,15 @@ static const NativeDef native_table[] = {
     { "ftell", HDR_STDIO, NAT_FTELL, PT_INT, 1, { PT_VOIDP }, 0 },
     { "fwrite", HDR_STDIO, NAT_FWRITE, PT_UINT, 4, { PT_CONSTVOIDP, PT_UINT, PT_UINT, PT_VOIDP }, 0 },
     { "getchar", HDR_STDIO, NAT_GETCHAR, PT_INT, 0, { 0 }, 0 },
+    { "getdatetime", HDR_GINT, NAT_GETDATETIME, PT_INT, 1, { PT_DATETIMEP }, 0 },
+    { "getday", HDR_GINT, NAT_GETDAY, PT_INT, 0, { 0 }, 0 },
+    { "gethour", HDR_GINT, NAT_GETHOUR, PT_INT, 0, { 0 }, 0 },
     { "getkey",  HDR_GINT, NAT_GETKEY,  PT_INT,  0, { PT_VOID }, 0 },
+    { "getminute", HDR_GINT, NAT_GETMINUTE, PT_INT, 0, { 0 }, 0 },
+    { "getmonth", HDR_GINT, NAT_GETMONTH, PT_INT, 0, { 0 }, 0 },
+    { "getsecond", HDR_GINT, NAT_GETSECOND, PT_INT, 0, { 0 }, 0 },
+    { "getweekday", HDR_GINT, NAT_GETWEEKDAY, PT_INT, 0, { 0 }, 0 },
+    { "getyear", HDR_GINT, NAT_GETYEAR, PT_INT, 0, { 0 }, 0 },
     { "hypot", HDR_MATH, NAT_HYPOT, PT_DOUBLE, 2, { PT_DOUBLE, PT_DOUBLE }, 0 },
     { "isalnum", HDR_CTYPE, NAT_ISALNUM, PT_INT, 1, { PT_INT }, 0 },
     { "isalpha", HDR_CTYPE, NAT_ISALPHA, PT_INT, 1, { PT_INT }, 0 },
@@ -4799,6 +4812,7 @@ static const NativeDef native_table[] = {
     { "memcpy",  HDR_STRING, NAT_MEMCPY,  PT_VOIDP,  3, { PT_VOIDP, PT_CONSTVOIDP, PT_INT }, 0 },
     { "memmove", HDR_STRING, NAT_MEMMOVE, PT_VOIDP, 3, { PT_VOIDP, PT_CONSTVOIDP, PT_UINT }, 0 },
     { "memset",  HDR_STRING, NAT_MEMSET,  PT_VOIDP,  3, { PT_VOIDP, PT_INT, PT_INT }, 0 },
+    { "millis", HDR_GINT, NAT_MILLIS, PT_UINT, 0, { 0 }, 0 },
     { "pow",   HDR_MATH, NAT_POW,   PT_DOUBLE, 2, { PT_DOUBLE, PT_DOUBLE }, 0 },
     { "printf",  HDR_STDIO,  NAT_PRINTF,  PT_INT,    1, { PT_CONSTCHARP }, 1 },
     { "putchar", HDR_STDIO,  NAT_PUTCHAR, PT_INT,    1, { PT_INT }, 0 },
@@ -4833,6 +4847,7 @@ static const NativeDef native_table[] = {
     { "strtoul", HDR_STDLIB, NAT_STRTOUL, PT_UINT, 3, { PT_CONSTCHARP, PT_CHARPP, PT_INT }, 0 },
     { "tan",   HDR_MATH, NAT_TAN,   PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
     { "tanh", HDR_MATH, NAT_TANH, PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
+    { "time", HDR_TIME, NAT_TIME, PT_TIME, 1, { PT_TIMEP }, 0 },
     { "tolower", HDR_CTYPE, NAT_TOLOWER, PT_INT, 1, { PT_INT }, 0 },
     { "toupper", HDR_CTYPE, NAT_TOUPPER, PT_INT, 1, { PT_INT }, 0 },
     { "trunc", HDR_MATH, NAT_TRUNC, PT_DOUBLE, 1, { PT_DOUBLE }, 0 },
@@ -5017,6 +5032,7 @@ static void parse_include(Compiler *c)
     else if (!strcmp(name,"stdarg.h")) hdr = HDR_VA;
     else if (!strcmp(name,"assert.h")) hdr = HDR_ASSERT;
     else if (strcmp(name, "gint.h") == 0) hdr = HDR_GINT;
+    else if (!strcmp(name,"time.h")) hdr = HDR_TIME;
     else {
         fail_at(c, line,
                 "unknown built-in header; use quotes for local .h files");
@@ -5037,6 +5053,28 @@ static void parse_include(Compiler *c)
     if ((hdr == HDR_DEF || hdr == HDR_STDLIB || hdr == HDR_STDIO || hdr == HDR_STRING)
         && !find_sym("size_t")) declare_sym(c,"size_t",SYM_ALIAS,1,TY_UINT,0,0);
     if (hdr == HDR_STDIO) declare_sym(c,"FILE",SYM_ALIAS,1,TY_VOID,0,0);
+    if (hdr == HDR_TIME) declare_sym(c,"clock_t",SYM_ALIAS,1,TY_I64,0,0);
+    if (hdr == HDR_TIME) declare_sym(c,"time_t",SYM_ALIAS,1,TY_I64,0,0);
+    if (hdr == HDR_GINT) {
+        static const char *const names[]={
+            "year","month","day","hour","minute","second","weekday","millisecond"
+        };
+        if (nstructs>=MAX_STRUCTS || nfields+8>MAX_FIELDS) {
+            fail_at(c,line,"no room for datetime_t");
+            return;
+        }
+        int si=nstructs++;
+        structs[si]=(StructDef){.name="@datetime",.first_field=nfields,
+            .nfields=8,.size=32,.align=4,.complete=1};
+        for (int i=0;i<8;i++) {
+            FieldDef *f=&fields[nfields++];
+            strcpy(f->name,names[i]);
+            f->type=TY_INT;
+            f->offset=4*i;
+        }
+        datetime_type=type_struct(c,si);
+        declare_sym(c,"datetime_t",SYM_ALIAS,1,datetime_type,0,0);
+    }
     if (hdr == HDR_VA) declare_sym(c,"va_list",SYM_ALIAS,1,TY_VA,0,0);
     if (hdr == HDR_BOOL) declare_sym(c,"bool",SYM_ALIAS,1,TY_BOOL,0,0);
     if (hdr == HDR_INT) declare_sym(c,"int8_t",SYM_ALIAS,1,TY_CHAR,0,0);
@@ -5320,6 +5358,7 @@ static const struct { const char *header,*name,*text; } presets[] = {
     {"<stdlib.h>","RAND_MAX","65535"},
     {"<stdlib.h>","EXIT_SUCCESS","0"},
     {"<stdlib.h>","EXIT_FAILURE","1"},
+    {"<time.h>","CLOCKS_PER_SEC","1000"},
     {"<limits.h>","CHAR_BIT","8"},
     {"<limits.h>","CHAR_MAX","127"},
     {"<limits.h>","CHAR_MIN","(-128)"},
